@@ -1,7 +1,10 @@
 import os
+from array import array
 from collections import deque
+from heapq import heappop, heappush
+from itertools import combinations
 from dotenv import load_dotenv
-from typing import List, Tuple
+from typing import List, NamedTuple, Tuple
 
 load_dotenv()
 
@@ -89,58 +92,119 @@ def solve_part1(data: str) -> int:
         out *= dist
     return out
 
-def bfs_part2(maze):
-    rows, cols = len(maze), len(maze[0])
+class _RobotArea(NamedTuple):
+    start: int
+    shelter: int
+    moves: List[List[int]]
+    predecessors: List[List[List[int]]]
+    size: int
 
-    robots = []
-    shelters = set()
 
-    for r in range(rows):
-        for c in range(cols):
+def _robot_areas(maze: List[str]) -> List[_RobotArea]:
+    if not maze or any(len(row) != len(maze[0]) for row in maze):
+        raise ValueError("Region must be a nonempty rectangle")
 
-            if maze[r][c] == "@":
-                robots.append((r, c))
+    unseen = {(r, c) for r, row in enumerate(maze)
+              for c, tile in enumerate(row) if tile != "#"}
+    areas = []
+    while unseen:
+        component = {unseen.pop()}
+        pending = list(component)
+        while pending:
+            r, c = pending.pop()
+            for dr, dc in DIRS:
+                neighbour = (r + dr, c + dc)
+                if neighbour in unseen:
+                    unseen.remove(neighbour)
+                    component.add(neighbour)
+                    pending.append(neighbour)
 
-            elif maze[r][c] == "S":
-                shelters.add((r, c))
+        cells = sorted(component)
+        starts = [i for i, (r, c) in enumerate(cells) if maze[r][c] == "@"]
+        shelters = [i for i, (r, c) in enumerate(cells) if maze[r][c] == "S"]
+        if len(starts) != 1 or len(shelters) != 1:
+            raise ValueError("Each disconnected area needs one robot and one shelter")
 
-    start = tuple(robots)
+        cell_index = {cell: i for i, cell in enumerate(cells)}
+        moves = [[cell_index.get((r + dr, c + dc), i)
+                  for i, (r, c) in enumerate(cells)] for dr, dc in DIRS]
+        predecessors = [[[] for _ in cells] for _ in DIRS]
+        for direction, destinations in enumerate(moves):
+            for current, destination in enumerate(destinations):
+                predecessors[direction][destination].append(current)
+        areas.append(_RobotArea(starts[0], shelters[0], moves,
+                                predecessors, len(cells)))
+    return areas
 
-    queue = deque([(start, 0)])
-    visited = {start}
+
+def _pair_distances(first: _RobotArea, second: _RobotArea) -> array:
+    """Exact broadcast distances to the two shelters for every position pair."""
+    width = second.size
+    distances = array("i", [-1]) * (first.size * width)
+    goal = first.shelter * width + second.shelter
+    distances[goal] = 0
+    queue = deque([goal])
 
     while queue:
-        state, dist = queue.popleft()
+        state = queue.popleft()
+        first_pos, second_pos = divmod(state, width)
+        next_distance = distances[state] + 1
+        for direction in range(len(DIRS)):
+            for previous_first in first.predecessors[direction][first_pos]:
+                offset = previous_first * width
+                for previous_second in second.predecessors[direction][second_pos]:
+                    previous_state = offset + previous_second
+                    if distances[previous_state] == -1:
+                        distances[previous_state] = next_distance
+                        queue.append(previous_state)
+    return distances
 
-        # All robots must be in shelters simultaneously
-        if all(pos in shelters for pos in state):
-            return dist
 
-        for dr, dc in DIRS:
-            new_state = []
+def astar_part2(maze: List[str]) -> int | None:
+    areas = _robot_areas(maze)
+    if not areas:
+        raise ValueError("Region has no robots")
 
-            for r, c in state:
-                nr, nc = r + dr, c + dc
+    pairs = [(i, j, areas[j].size, _pair_distances(areas[i], areas[j]))
+             for i, j in combinations(range(len(areas)), 2)]
+    start = tuple(area.start for area in areas)
+    goal = tuple(area.shelter for area in areas)
 
-                # Robot cannot move outside the maze
-                # or into a wall
-                if (
-                    0 <= nr < rows
-                    and 0 <= nc < cols
-                    and maze[nr][nc] != "#"
-                ):
-                    new_state.append((nr, nc))
+    def lower_bound(state: Tuple[int, ...]) -> int:
+        bound = 0
+        for i, j, width, distances in pairs:
+            distance = distances[state[i] * width + state[j]]
+            if distance == -1:
+                return -1
+            bound = max(bound, distance)
+        return bound
 
-                else:
-                    # Blocked robots remain stationary
-                    new_state.append((r, c))
+    initial_bound = lower_bound(start)
+    if initial_bound == -1:
+        return None
+    if len(areas) == 2:
+        return initial_bound  # The pair table is exact for the whole region.
 
-            new_state = tuple(new_state)
+    frontier = [(initial_bound, 0, start)]
+    best_distance = {start: 0}
+    while frontier:
+        _, distance, state = heappop(frontier)
+        if distance != best_distance[state]:
+            continue
+        if state == goal:
+            return distance
 
-            if new_state not in visited:
-                visited.add(new_state)
-                queue.append((new_state, dist + 1))
-
+        for direction in range(len(DIRS)):
+            next_state = tuple(area.moves[direction][position]
+                               for area, position in zip(areas, state))
+            next_distance = distance + 1
+            if next_state == state or next_distance >= best_distance.get(next_state, float("inf")):
+                continue
+            bound = lower_bound(next_state)
+            if bound == -1:
+                continue
+            best_distance[next_state] = next_distance
+            heappush(frontier, (next_distance + bound, next_distance, next_state))
     return None
 
 def solve_part2(data):
@@ -149,7 +213,7 @@ def solve_part2(data):
     results = []
 
     for maze in mazes:
-        minimum = bfs_part2(maze)
+        minimum = astar_part2(maze)
 
         if minimum is None:
             raise ValueError("No solution found")
