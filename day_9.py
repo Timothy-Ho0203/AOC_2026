@@ -156,187 +156,152 @@ def solve_part1(data: str) -> int:
         print(line)
     return calculate_cost(partial_solved)
 
-def initialise_domains(grid: List[List[str]]):
-    domains = {}
-    for r, row in enumerate(grid):
-        for c, char in enumerate(row):
-            if char == "#":
+
+def solve_part2(data: str) -> int:
+    board = create_grid(data)
+    if not board or any(len(row) != len(board[0]) for row in board):
+        raise ValueError("The board must be a nonempty rectangle")
+
+    positions = [(r, c) for r, row in enumerate(board)
+                 for c, tile in enumerate(row) if tile != "#"]
+    if not positions:
+        raise ValueError("The board has no traces")
+    index = {position: i for i, position in enumerate(positions)}
+    neighbours = []
+    domains = []
+    for r, c in positions:
+        tile = board[r][c]
+        if tile == ".":
+            domains.append(set(possible_shapes(board, r, c)))
+        elif tile in SHAPES:
+            domains.append({tile})
+        else:
+            raise ValueError(f"Unknown tile {tile!r} at row {r}, column {c}")
+        neighbours.append({direction: index.get((r + dr, c + dc))
+                           for direction, (dr, dc) in DIRS.items()})
+
+    count = len(positions)
+
+    def propagate(choices):
+        """Apply local constraints and prevent a separate loop from closing."""
+        while True:
+            queue = deque(range(count))
+            while queue:
+                i = queue.popleft()
+                valid = set()
+                for shape in choices[i]:
+                    if all(
+                        (direction not in SHAPES[shape] if neighbour is None else
+                         any((direction in SHAPES[shape]) ==
+                             (OPPOSITE[direction] in SHAPES[other])
+                             for other in choices[neighbour]))
+                        for direction, neighbour in neighbours[i].items()
+                    ):
+                        valid.add(shape)
+                if not valid:
+                    return False
+                if valid != choices[i]:
+                    choices[i] = valid
+                    queue.extend(neighbour for neighbour in neighbours[i].values()
+                                 if neighbour is not None)
+
+            parent = list(range(count))
+            size = [1] * count
+
+            def root(i):
+                while parent[i] != i:
+                    parent[i] = parent[parent[i]]
+                    i = parent[i]
+                return i
+
+            # Edges present in every candidate shape form paths or closed loops.
+            for i in range(count):
+                for direction in ("D", "R"):
+                    j = neighbours[i][direction]
+                    if j is None or not all(direction in SHAPES[s] for s in choices[i]):
+                        continue
+                    a, b = root(i), root(j)
+                    if a == b:
+                        if size[a] != count:
+                            return False
+                    else:
+                        parent[b] = a
+                        size[a] += size[b]
+
+            # Connecting the ends of a fixed path would close it too early.
+            changed = False
+            for i in range(count):
+                valid = set(choices[i])
+                for direction, j in neighbours[i].items():
+                    if (j is not None and root(i) == root(j) and
+                            size[root(i)] < count and
+                            not all(direction in SHAPES[s] for s in choices[i])):
+                        valid = {s for s in valid if direction not in SHAPES[s]}
+                if not valid:
+                    return False
+                if valid != choices[i]:
+                    choices[i] = valid
+                    changed = True
+            if changed:
                 continue
-            if char == ".":
-                domains[(r, c)] = set(SHAPES)
-            else:
-                domains[(r, c)] = {char}
-    return domains
 
-def propagate(domains):
-    queue = deque(domains)
-    in_queue = set(queue)
-    while queue:
-        r, c = queue.popleft()
-        in_queue.remove((r, c))
-        old_domain = domains[(r, c)]
-        new_domain = set()
+            # Even an unfinished loop must still be able to reach every tile.
+            reached = {0}
+            pending = [0]
+            while pending:
+                i = pending.pop()
+                for direction, j in neighbours[i].items():
+                    if (j is not None and j not in reached and
+                            any(direction in SHAPES[s] for s in choices[i]) and
+                            any(OPPOSITE[direction] in SHAPES[s] for s in choices[j])):
+                        reached.add(j)
+                        pending.append(j)
+            return len(reached) == count
 
-        for shape in old_domain:
-            valid = True
-            for direction, (dr, dc) in DIRS.items():
-                nr, nc = r + dr, c + dc
-                neighbour = (nr, nc)
-                connects = direction in SHAPES[shape]
+    def one_loop(choices):
+        seen = set()
+        previous = None
+        current = 0
+        while current not in seen:
+            seen.add(current)
+            shape = next(iter(choices[current]))
+            exits = []
+            for direction in SHAPES[shape]:
+                j = neighbours[current][direction]
+                if (j is None or OPPOSITE[direction] not in
+                        SHAPES[next(iter(choices[j]))]):
+                    return False
+                exits.append(j)
+            next_tile = exits[0] if exits[0] != previous else exits[1]
+            previous, current = current, next_tile
+        return current == 0 and len(seen) == count
 
-                if neighbour not in domains:
-                    if connects:
-                        valid = False
-                        break
-                    continue
-
-                opposite = OPPOSITE[direction]
-                compatible = any(connects == (opposite in SHAPES[neighbour_shape]) for neighbour_shape in domains[neighbour])
-                if not compatible:
-                    valid = False
-                    break
-            if valid:
-                new_domain.add(shape)
-        if not new_domain:
-            return False
-        if new_domain == old_domain:
-            continue
-
-        domains[(r, c)] = new_domain
-
-        for dr, dc in DIRS.values():
-            neighbour = (r + dr, c + dc)
-            if neighbour in domains and neighbour not in in_queue:
-                queue.append(neighbour)
-                in_queue.add(neighbour)
-    return True
-
-def confirmed_neighbours(cell, domains):
-    r, c = cell
-
-    for direction, (dc, dr) in DIRS.items():
-        neighbour = (r + dr, c + dc)
-        if neighbour not in domains:
-            continue
-
-        opposite = OPPOSITE[direction]
-        connects_here = all(direction in SHAPES[shape] for shape in domains[cell])
-        connects_there = all(opposite in SHAPES[shape] for shape in domains[neighbour])
-        if connects_here and connects_there:
-            yield neighbour
-
-def has_premature_cycle(domains):
-    visited = set()
-    total = len(domains)
-
-    for start in domains:
-        if start in visited:
-            continue
-        stack = [start]
-        component = set()
-
-        while stack:
-            cell = stack.pop()
-            if cell in component:
+    def search(choices):
+        pending = [choices]
+        while pending:
+            candidate = pending.pop()
+            if not propagate(candidate):
                 continue
-        component.add(cell)
-        visited.add(cell)
+            unresolved = [i for i, domain in enumerate(candidate) if len(domain) > 1]
+            if not unresolved:
+                if one_loop(candidate):
+                    return candidate
+                continue
 
-        for neighbour in confirmed_neighbours(cell, domains):
-            if neighbour not in component:
-                stack.append(neighbour)
-    closed = all(sum(1 for _ in confirmed_neighbours(cell, domains)) == 2 for cell in component)
-    if closed and len(component) < total:
-        return True
-
-    return False
-
-def is_single_loop(domains):
-    if not domains:
-        return False
-
-    start = next(iter(domains))
-    visited = set()
-    stack = [start]
-    while stack:
-        cell = stack.pop()
-        if cell in visited:
-            continue
-        visited.add(cell)
-
-        for neighbour in confirmed_neighbours(cell, domains):
-            if neighbour not in visited:
-                stack.append(neighbour)
-    return len(visited) == len(domains)
-
-def solve_part2(domains):
-    debug["calls"] += 1
-    if not propagate(domains):
-        debug["prop fail"] += 1
+            i = min(unresolved, key=lambda j: len(candidate[j]))
+            for shape in reversed(tuple(SHAPES)):
+                if shape in candidate[i]:
+                    branch = [domain.copy() for domain in candidate]
+                    branch[i] = {shape}
+                    pending.append(branch)
         return None
-    if has_premature_cycle(domains):
-        debug["premature cycle"] += 1
-        return None
-    if all(len(domain) == 1 for domain in domains.values()):
-        if is_single_loop(domains):
-            debug["solutions"] += 1
-            return domains
-        debug["disconnected"] += 1
-        return None
-    cell = min((cell for cell in domains if len(domains[cell]) > 1), key=lambda cell: len(domains[cell]))
-    for shape in sorted(domains[cell]):
-        new_domains = {
-            pos: values.copy() for pos, values in domains.items()
-        }
-        new_domains[cell] = {shape}
-        result = solve_part2(new_domains)
-        if result is not None:
-            return result
-    return None
 
-def reconstruct_full_grid(data):
-    grid = create_grid(data)
-    domains = initialise_domains(grid)
-    print(f"initial domains {len(domains)}")
-    print(f"propagation successful: {propagate(domains)}")
-    print("remaining unsolved: ", sum(len(domain) > 1 for domain in domains.values()))
-    solution = solve_part2(domains)
-    print(debug)
+    solution = search(domains)
     if solution is None:
-        raise ValueError("no valid reconstruction")
-    result = [list(row) for row in grid]
-
-    for (r, c), domain in solution.items():
-        result[r][c] = next(iter(domain))
-    return ["".join(row) for row in result]
-
-def validate_example(data):
-    grid = create_grid(data)
-    domains = initialise_domains(grid)
-    print("total trace cells ", len(domains))
-    print("propagation ", propagate(domains))
-    print("premature cycle ", has_premature_cycle(domains))
-    print("single loop ", is_single_loop(domains))
-
-def test_solution_path(damaged, completed):
-    domains = initialise_domains(damaged)
-
-    for r, row in enumerate(completed):
-        for c, shape in enumerate(row):
-            if shape == "#":
-                continue
-            if shape not in domains[(r,c)]:
-                print("incompatible shape ", (r, c), shape)
-                return
-
-            domains[(r, c)] = {shape}
-    print("propagation ", propagate(domains))
-    print("premature cycle ", has_premature_cycle(domains))
-    print("single loop ", is_single_loop(domains))
-    print("unresolved:", sum(len(domain)>1 for domain in domains.values()))
-    print("damaged dim", len(damaged), len(damaged[0]))
-    print("completed dim", len(completed), len(completed[0]))
-
+        raise ValueError("No single-loop completion exists for this board")
+    for (r, c), domain in zip(positions, solution):
+        board[r][c] = next(iter(domain))
+    return calculate_cost(board)
 
 if __name__ == "__main__":
     # print(solve_part1(grid))
@@ -345,7 +310,4 @@ if __name__ == "__main__":
     #     print(line)
     # print(calculate_cost(grid))
     # validate_example(completed_test_grid1)
-    cg = create_grid(completed_test_grid1)
-    tg = create_grid(test_grid1)
-    test_solution_path(tg, cg)
-    
+    print(solve_part2(grid))
